@@ -1,75 +1,417 @@
-# Cobalt Springs Member Ingest & Merge Service
+# Cobalt Springs Member Ingestion & Golden Record Service
 
-FastAPI + PostgreSQL service for tenant-scoped ingestion, member identity resolution, golden records and care-manager outreach prioritization. All bundled data is synthetic.
+A multi-tenant backend service built with **Python, FastAPI, SQLAlchemy, and PostgreSQL** for ingesting member data, resolving identities, maintaining golden records, and prioritizing care-manager outreach.
 
-## Run locally
+The service supports multiple upstream data formats, duplicate detection, idempotent ingestion, consent enforcement, and controlled API version migration.
+
+All bundled member and claims data is synthetic and intended for demonstration and testing.
+
+## 1. Project Overview
+
+Healthcare systems often receive member information from multiple exports and upstream platforms. These records may contain inconsistent formats, duplicate identities, incomplete contact information, and conflicting consent values.
+
+The objective of this project is to provide a centralized ingestion and member-resolution service that:
+
+- Ingests member records from external systems.
+- Identifies duplicate member identities.
+- Maintains a canonical golden member record.
+- Preserves source identity and record lineage.
+- Enforces tenant-level data isolation.
+- Prevents duplicate processing through idempotent ingestion.
+- Applies safe consent and outreach eligibility rules.
+- Supports migration from the legacy v1 export to the newer v2 format.
+
+## 2. Technology Stack
+
+| Component | Technology |
+|---|---|
+| Programming language | Python |
+| Backend framework | FastAPI |
+| ORM | SQLAlchemy |
+| Database | PostgreSQL |
+| Local testing database | SQLite |
+| API documentation | Swagger / OpenAPI |
+| Containerization | Docker |
+| Development environment | Docker Compose |
+| Automated testing | Pytest |
+| Deployment | Render |
+
+## 3. System Architecture
+
+The application follows a layered backend architecture.
+
+**Data ingestion layer**
+
+Receives member and claims exports through authenticated API endpoints.
+
+**Normalization layer**
+
+Validates and normalizes incoming fields, including phone numbers, language, consent, and member attributes.
+
+**Identity resolution layer**
+
+Checks source identities and potential duplicate member records using configured matching rules.
+
+**Golden record layer**
+
+Maintains the canonical member record and associates multiple source identities with the same member.
+
+**Business rules layer**
+
+Handles record-version precedence, consent protection, enrollment status, and outreach prioritization.
+
+**Persistence layer**
+
+Uses SQLAlchemy and a relational database to maintain member records, source identities, claims evidence, and review information.
+
+**API layer**
+
+Exposes authenticated endpoints for ingestion, searching, member resolution, claims processing, and administration.
+
+## 4. Core Features
+
+### 4.1 Multi-Tenant Data Isolation
+
+Every request is associated with a tenant derived from the bearer-token configuration.
+
+The service ensures that database queries are scoped to the authenticated tenant.
+
+A caller cannot access another tenant's records simply by changing the tenant header.
+
+For production deployment, the recommended approach is signed OIDC/JWT authentication, PostgreSQL Row-Level Security, TLS, and centralized secret management.
+
+### 4.2 Member Ingestion
+
+The service supports batch ingestion of member records.
+
+Each source record is associated with:
+
+- Tenant identifier
+- Source system
+- Source member key
+- Original payload
+- Canonical member record
+
+Repeated ingestion of an identical source record is idempotent.
+
+When the same source identity is received with an updated payload, the existing identity is updated instead of creating an unnecessary duplicate.
+
+### 4.3 Identity Resolution and Golden Records
+
+The identity-resolution process identifies potential duplicate members using multiple attributes.
+
+The matching approach considers:
+
+- Normalized phone number
+- Exact last name
+- Birth year
+- Known nickname equivalence
+- First-name similarity
+
+Phone number alone is not sufficient to trigger an automatic merge.
+
+Potential matches are assigned confidence levels according to the configured matching rules. Uncertain matches are flagged for review rather than automatically merged.
+
+Multiple source identities can be associated with one canonical golden member record.
+
+### 4.4 Consent and Outreach Eligibility
+
+Consent handling is designed to prevent accidental contact with members who have opted out.
+
+The service normalizes common consent representations, including:
+
+- Yes / Y / True / 1
+- No / N / False / 0
+- Blank or unknown values
+
+Unknown or blank consent is treated as fail-closed for outreach eligibility.
+
+Only eligible active members with open care gaps are included in actionable outreach prioritization.
+
+### 4.5 Care Manager Outreach Prioritization
+
+The service provides a prioritized list of actionable members for care managers.
+
+The priority score considers:
+
+- Member risk level
+- Number of open care gaps
+- Whether the member has previously been contacted
+- Previous contact outcomes
+
+The prototype uses a configurable scoring approach rather than recalculating care gaps from claims.
+
+### 4.6 Claims Ingestion
+
+Claims are retained as supporting evidence.
+
+Repeated claims are deduplicated using a stable content fingerprint.
+
+Claims ingestion does not automatically recalculate or overwrite existing care gaps.
+
+This separation helps preserve the original member export as the source of care-gap information.
+
+## 5. Stage 3: V1 to V2 Migration
+
+The upstream member export introduced a new v2 schema while the existing v1 integration needed to remain operational.
+
+To support this transition, the service maintains separate ingestion endpoints:
+
+- `POST /v1/admin/ingest`
+- `POST /v2/admin/ingest`
+
+The v2 ingestion process normalizes the new nested fields into the existing canonical member model.
+
+### Record Version Protection
+
+Each v2 member record contains a `record_version`.
+
+The service prevents an older v2 record from overwriting a newer version of the same member.
+
+Repeated processing of the same version is designed to be idempotent.
+
+### Field Authority
+
+During the migration overlap, v2 is authoritative for ordinary member fields.
+
+The service applies the v2 field mapping while preserving the canonical member identity and existing API behavior.
+
+### Sticky Consent Protection
+
+Consent is handled separately from ordinary field precedence.
+
+The most restrictive consent state wins.
+
+For example:
+
+| Existing consent | Incoming consent | Effective result |
+|---|---|---|
+| Revoked | Granted | Revoked |
+| Granted | Revoked | Revoked |
+| Revoked | Missing | Revoked |
+| Granted | Granted | Granted |
+
+Missing or unknown v2 consent must never clear an existing opt-out.
+
+### Feature Flag and Rollback
+
+V2 ingestion is protected by an environment variable:
+
+`V2_INGEST_ENABLED=true`
+
+When disabled, the v2 ingestion endpoint is unavailable while the existing v1 integration remains available.
+
+This provides a controlled way to disable the new ingestion path if a deployment issue occurs.
+
+## 6. API Endpoints
+
+### Member ingestion
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| POST | `/v1/admin/ingest` | Ingest v1 member records |
+| POST | `/v2/admin/ingest` | Ingest v2 member records |
+| POST | `/v1/admin/ingest/sample` | Load bundled sample data |
+
+### Member resolution and search
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| POST | `/v1/members/resolve` | Resolve a source member key |
+| GET | `/v1/members/{golden_id}` | Retrieve a golden member |
+| GET | `/v1/members` | Search and filter members |
+| POST | `/v1/members/search` | Search members using request-body criteria |
+
+### Claims and outreach
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| POST | `/v1/admin/claims/ingest` | Ingest claims evidence |
+| GET | `/v1/care-managers/{manager}/priority` | Retrieve prioritized outreach members |
+
+### Administration and monitoring
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/v1/admin/status` | Retrieve ingestion status |
+| GET | `/v1/admin/reviews` | Retrieve pending reviews |
+| POST | `/v1/admin/reviews/{id}/decision` | Submit a review decision |
+| GET | `/healthz` | Health check |
+| GET | `/readyz` | Readiness check |
+
+Interactive API documentation is available through `/docs`.
+
+## 7. Local Setup
+
+### Prerequisites
+
+- Python 3.11 or compatible version
+- Docker Desktop
+- Docker Compose
+- Git
+
+### Clone the repository
+
+```bash
+git clone https://github.com/A81126/cobalt-member-service.git
+cd cobalt-member-service
+```
+
+### Configure environment variables
 
 ```bash
 cp .env.example .env
+```
+
+Review the environment configuration and replace all demo credentials before using the service outside a local environment.
+
+### Start the application
+
+```bash
 docker compose up --build
 ```
 
-API: `http://localhost:8000` · Swagger: `/docs` · minimal status view: `/admin` · health: `/healthz` · readiness: `/readyz`.
+The application will be available at:
 
-Demo auth maps `Authorization: Bearer change-me` to `cobalt-demo` in Compose. The request tenant header, if supplied, must match the credential mapping. Configure `TENANT_TOKENS` as a JSON object mapping each bearer token to exactly one tenant. **Replace demo credentials before any shared deployment.**
+- API: http://localhost:8000
+- Swagger documentation: http://localhost:8000/docs
+- Admin status: http://localhost:8000/admin
+- Health check: http://localhost:8000/healthz
+- Readiness: http://localhost:8000/readyz
 
-Load the bundled page-one export:
+### Load sample data
 
 ```bash
 curl -X POST http://localhost:8000/v1/admin/ingest/sample \
- -H 'Authorization: Bearer change-me' -H 'X-Tenant-ID: cobalt-demo'
+  -H "Authorization: Bearer change-me" \
+  -H "X-Tenant-ID: cobalt-demo"
 ```
 
-Or ingest any export via `POST /v1/admin/ingest` with `{"source":"quillon","records":[...]}`. Replaying identical `(tenant, source, member_key, payload)` records is a no-op. Changed payloads update the existing source identity.
+The sample endpoint loads the bundled synthetic member data.
 
-## Key endpoints
+## 8. Authentication Configuration
 
-- `POST /v1/members/resolve` with a JSON body containing `member_key` — historical source-key lookup, never a URL/query string.
-- `GET /v1/members/{golden_id}` — lookup by opaque golden ID.
-- `GET /v1/members?care_manager=Engström%20K.` — filter/search.
-- `GET /v1/care-managers/Engström%20K./priority` — prioritized actionable outreach list.
-- `POST /v1/admin/ingest` — ingest a member batch.
-- `POST /v1/admin/claims/ingest` — retain claims as evidence; never recalculates gaps.
-- `POST /v1/admin/claims/ingest` accepts `{"records":[...]}`; repeated claims are deduplicated by a stable content fingerprint.
-- `POST /v1/members/search` — name search in a request body to keep search terms out of URLs.
-- `GET /v1/admin/status`, `GET /v1/admin/reviews`, `POST /v1/admin/reviews/{id}/decision` — admin status/review.
+The local Docker Compose configuration provides a demonstration bearer token.
 
-## Assumptions and decisions
+Example:
 
-- PostgreSQL is the selected store: ACID transactions, uniqueness, foreign keys, indexes and JSON-capable extensibility suit identity maps, source lineage and merge history. The prototype uses SQLAlchemy and SQLite by default for zero-friction local tests; Docker Compose runs PostgreSQL.
-- Tenant is derived from a credential-to-tenant mapping, not a caller-selected header; every query is tenant-scoped. Production should use signed OIDC/JWT tenant claims, PostgreSQL row-level security, TLS, encrypted backups and secret management. Demo bearer tokens are not production authentication.
-- Exact member-key replay is idempotent. Original source payloads and per-field lineage are retained. A field-level survivorship policy is represented by latest non-empty incoming value in this single-source quickstart; multi-source production policy must configure per-field source rank and event timestamps.
-- Identity matching only proposes a merge when normalized phone, exact last name and birth year agree; known nickname equivalence or first-name similarity >=0.78 yields 98 confidence (auto merge); any remaining collision on the full phone/surname/birth-year block is flagged for review at 85. No block collision means no match. This is conservative and needs labeled-data calibration; no broad probabilistic merge is attempted.
-- `outreach_opt_out` accepts yes/y/true/1 and no/n/false/0. Unknown/blank is fail-closed and excluded from actionable outreach. Only active members with open Quillon gaps are listed. Care gaps are never recomputed from claims.
-- Language is normalized to `es`, `en`, other ISO-like value, or `und`. Priority score is risk weight + 15 per open gap + 12 if never contacted; reached/wrong-number outcomes reduce priority.
-- Call-list timezone is `America/Chicago`; production scheduler/readiness cutoff is 08:30 Central. This prototype exposes ingest run status but does not schedule the 08:30 job.
+```text
+Authorization: Bearer change-me
+```
 
-## Defects found and handling
+The demo token maps to the `cobalt-demo` tenant.
 
-- Opt-out values are inconsistent (`N`, `no`, `0`, `Y`, `TRUE`, blank); normalized explicitly, with blank treated as unknown and suppressed.
-- Phone values contain punctuation; matching strips non-digits and compares the last 10 digits.
-- Language values include `en`, `es`, and `ht`; Spanish routing is normalized without forcing other languages into English.
-- The conversation attachment contains the complete page-one JSON (100 records), but only previews/partial snippets for page two, claims and metadata—not their complete raw export bytes. The bundled seed therefore contains page one plus the three claim rows visible in the supplied preview; the complete page-two and claims exports must be uploaded and ingested separately. No missing rows are fabricated.
-- The sample's synthetic data includes conflicting demographic attributes; no merge is made on phone alone. Nickname variants such as Bob/Robert are recognized only when phone, surname and birth year also match; uncertain first-name collisions are queued for review.
+For deployments, configure `TENANT_TOKENS` as a JSON object mapping bearer tokens to their respective tenant identifiers.
 
-## Cuts / known limitations
+Example structure:
 
-- No UI worklist; only a minimal admin status page.
-- No production OIDC integration, RLS DDL, queue, retry/DLQ worker, scheduled 08:30 orchestrator, metrics exporter or full merge audit UI.
-- Ingest is synchronous for this time-boxed core path. For large imports, enqueue immutable batch manifests and use bounded workers.
-- SQLite is the default for local tests; PostgreSQL is configured in Compose. Production migration management (Alembic), partitioning and load testing remain required.
+```json
+{
+  "token-for-tenant-a": "tenant-a",
+  "token-for-tenant-b": "tenant-b"
+}
+```
 
-## Scaling note (≤300 words)
+Never commit real credentials or production tokens to the repository.
 
-At 5M source rows per tenant, API requests should only create an ingest-run record and immutable object-storage manifest, then enqueue a tenant-scoped job. A queue (SQS, RabbitMQ or Redis Streams) provides durable delivery; workers consume bounded batches, with per-tenant concurrency limits and backpressure when database latency, lock waits or queue age exceed thresholds. Use exponential retry with jitter for transient failures, idempotency keys on `(tenant, source, source_key, source_version)`, and a dead-letter queue for poison records. Bulk-load staging tables with `COPY`, validate/normalize in set-based SQL, then upsert identity/source/member rows in short transactions. Keep tenant ID in every primary/unique key and enforce PostgreSQL RLS in addition to application scoping. Index `(tenant_id, member_key)`, `(tenant_id, care_manager, enrollment_status)` and matching block keys; partition large append-only source/lineage tables by tenant hash or ingestion month after measuring. Cache hot golden lookups only after measuring invalidation needs. Publish a call list only when all expected feeds are complete or explicitly waived; readiness includes feed freshness and reject counts. PostgreSQL gives up some document-store schema flexibility and may require partitioning/operational tuning at this scale, but gives transactional consistency, relational constraints and auditable lineage. Keep raw source JSON in JSONB/object storage while maintaining normalized query columns.
+## 9. Testing
 
-## AI usage note (≤150 words)
+The project uses Pytest for automated testing.
 
-ChatGPT was used to help translate the brief into an implementation plan, draft API and database structures, identify data-quality edge cases, and generate an initial test/README scaffold. All synthetic source data was treated as test data only. The matching thresholds, opt-out fail-closed behavior, PostgreSQL choice, tenant boundaries and endpoint behavior were reviewed as explicit engineering assumptions. The generated code must still undergo security review, migration review, integration testing against the complete exports, load testing and deployment-specific configuration before production use. No real patient data was used.
-
-## Tests
+Run the test suite locally:
 
 ```bash
-pip install -r requirements.txt
-pytest -q
+python -m pytest -v
 ```
+
+Enable v2 ingestion before running Stage 3 tests:
+
+```powershell
+$env:V2_INGEST_ENABLED = "true"
+python -m pytest -v
+```
+
+The implemented test suite covers:
+
+- Idempotent member ingestion
+- Tenant isolation
+- Outreach eligibility
+- Claims deduplication
+- Duplicate identity resolution
+- V2 ingestion
+- V2 replay idempotency
+- V2 field precedence
+- Older record-version protection
+- Sticky consent protection
+- Missing consent handling
+- Deceased member status
+
+**Latest local test result: 13 tests passed.**
+
+## 10. Deployment
+
+The application is containerized and deployed using Render.
+
+**Project repository**
+
+https://github.com/A81126/cobalt-member-service
+
+**Live API**
+
+https://cobalt-member-api.onrender.com
+
+**Swagger documentation**
+
+https://cobalt-member-api.onrender.com/docs
+
+**Health endpoint**
+
+https://cobalt-member-api.onrender.com/healthz
+
+The v2 feature flag must be configured in the deployment environment to enable v2 ingestion.
+
+## 11. Engineering Decisions and Assumptions
+
+- PostgreSQL is the intended deployment database because of its transactional guarantees, relational constraints, indexes, and support for structured and JSON data.
+- SQLite is used for lightweight local testing.
+- Tenant identity is derived from authentication rather than trusted directly from caller-supplied headers.
+- Original source payloads and identity lineage are retained for traceability.
+- Automatic identity matching is intentionally conservative.
+- Uncertain identity matches are flagged for review.
+- Unknown consent is excluded from actionable outreach.
+- Claims ingestion does not recalculate care gaps.
+- V2 migration is controlled through a feature flag.
+
+## 12. Known Limitations and Future Improvements
+
+The current implementation focuses on the core ingestion and identity-resolution workflow.
+
+Potential production improvements include:
+
+1. Integrating OIDC/JWT-based authentication.
+2. Enforcing tenant isolation using PostgreSQL Row-Level Security.
+3. Introducing asynchronous batch processing using Celery or a message queue.
+4. Adding retry policies and dead-letter queues for failed ingestion jobs.
+5. Implementing a scheduled 08:30 America/Chicago outreach workflow.
+6. Adding structured logging, metrics, tracing, and alerting.
+7. Building a complete merge-audit and administrative review interface.
+8. Calibrating identity-matching thresholds against labeled production data.
+9. Implementing configurable per-field survivorship policies for multi-source data.
+
+The bundled dataset contains synthetic records. Any incomplete external exports must be supplied separately; missing records are not fabricated.
+
+## 13. Project Summary
+
+This project demonstrates practical backend engineering concepts including:
+
+- REST API design and versioning
+- Multi-tenant application architecture
+- Data ingestion and normalization
+- Identity resolution and golden record management
+- Idempotent processing
+- Database transactions and persistence
+- Consent and data-integrity safeguards
+- Automated testing
+- Docker-based deployment
+
+The primary engineering objective is to maintain accurate member records while supporting upstream data changes without compromising existing integrations or member consent preferences.
