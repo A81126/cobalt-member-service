@@ -2,7 +2,7 @@ services:
   - type: web
     name: cobalt-member-api
     runtime: docker
-    plan: starter
+    plan: free
     healthCheckPath: /healthz
     envVars:
       - key: DATABASE_URL
@@ -15,6 +15,6 @@ services:
         value: INFO
 databases:
   - name: cobalt-member-db
-    plan: basic-256mb
+    plan: free
     databaseName: cobalt
     user: cobalt
